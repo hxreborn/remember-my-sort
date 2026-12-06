@@ -42,10 +42,13 @@ class RememberMySortModule : XposedModule() {
 
     override fun onHotReloaded(param: HotReloadedParam) {
         module = this
-        param.oldHookHandles.forEach { it.unhook() }
+        super.onHotReloaded(param)
 
         val state = param.savedInstanceState as? Array<*>
-        val classLoader = state?.getOrNull(0) as? ClassLoader ?: return
+        val classLoader =
+            checkNotNull(state?.getOrNull(0) as? ClassLoader) {
+                "hot reload requires the saved DocumentsUI class loader"
+            }
         hostClassLoader = classLoader
         FolderContextHolder.restoreLast(state.getOrNull(1) as? Bundle)
         installHooks(classLoader)
@@ -61,20 +64,16 @@ class RememberMySortModule : XposedModule() {
 
     private fun hookSortCursor(classLoader: ClassLoader) {
         val className = "com.android.documentsui.sorting.SortModel"
-        runCatching {
-            val sortModel = classLoader.loadClass(className)
-            val lookup = classLoader.loadClass("com.android.documentsui.base.Lookup")
-            hook(sortModel.getDeclaredMethod("sortCursor", Cursor::class.java, lookup))
-                .intercept(SortCursorHooker)
-            log("hooked sort-cursor class=$className")
-        }.onFailure { e ->
-            log("hook failed target=sort-cursor class=$className", e)
-        }.getOrThrow()
+        val sortModel = classLoader.loadClass(className)
+        val lookup = classLoader.loadClass("com.android.documentsui.base.Lookup")
+        hook(sortModel.getDeclaredMethod("sortCursor", Cursor::class.java, lookup))
+            .intercept(SortCursorHooker)
+        log("hooked sort-cursor class=$className")
     }
 
     private fun hookSortListFragment(classLoader: ClassLoader) {
         for (className in SORT_FRAGMENT_CLASSES) {
-            runCatching {
+            runHookCatching {
                 val clazz = classLoader.loadClass(className)
                 hook(clazz.getMethod("onStart")).intercept { chain ->
                     chain.proceed().also {
@@ -96,7 +95,7 @@ class RememberMySortModule : XposedModule() {
 
     private fun hookLoaders(classLoader: ClassLoader) {
         for ((className, hooker) in LOADERS) {
-            runCatching {
+            runHookCatching {
                 val loaderClass = classLoader.loadClass(className)
                 hook(loaderClass.getDeclaredMethod("loadInBackground")).intercept(hooker)
                 log("hooked loader class=$className")
@@ -132,3 +131,12 @@ class RememberMySortModule : XposedModule() {
         }
     }
 }
+
+private inline fun <T> runHookCatching(block: () -> T): Result<T> =
+    try {
+        Result.success(block())
+    } catch (e: Exception) {
+        Result.failure(e)
+    } catch (e: LinkageError) {
+        Result.failure(e)
+    }
